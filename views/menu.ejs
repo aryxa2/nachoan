@@ -39,7 +39,7 @@
           style="font-size: 24px; color: var(--text-dark); margin-bottom: 16px; display: flex; align-items: center; gap: 8px;">
           Nachoan Series
         </h2>
-        <div class="product-grid" style="grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));">
+        <div class="product-grid">
           <% for (const p of mainSeries) { %>
             <div class="product-card" data-cat="nachos">
               <span class="badge badge-red card-badge">MENU UTAMA</span>
@@ -71,7 +71,7 @@
       <!-- Snacks Category -->
       <div class="cat-section" id="cat-snacks" style="margin-bottom: 40px;">
         <h2 style="font-size: 24px; color: var(--text-dark); margin-bottom: 16px;">Snacks</h2>
-        <div class="product-grid" style="grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));">
+        <div class="product-grid">
           <% for (const p of activeSnacks) { %>
             <div class="product-card" data-cat="snacks">
               <span class="badge badge-orange card-badge">SNACKS</span>
@@ -105,7 +105,7 @@
           🍿 Paket Bundling & Combo
         </h2>
         <% if (activeBundles.length > 0 || activeBundlingProds.length > 0) { %>
-          <div class="product-grid" style="grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));">
+          <div class="product-grid">
             <% for (const b of activeBundles) { %>
               <div class="product-card" data-cat="bundling">
                 <span class="badge badge-yellow card-badge">COMBO HEMAT</span>
@@ -172,7 +172,7 @@
           🥤 Minuman & Refreshment
         </h2>
         <% if (activeDrinks.length > 0) { %>
-          <div class="product-grid" style="grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));">
+          <div class="product-grid">
             <% for (const p of activeDrinks) { %>
               <div class="product-card" data-cat="drinks">
                 <span class="badge badge-green card-badge">MINUMAN</span>
