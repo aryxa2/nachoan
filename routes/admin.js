@@ -1259,7 +1259,10 @@ router.post('/promos/:id/delete', (req, res) => {
 });
 
 // Store Settings & QRIS
-router.get('/settings', (req, res) => {
+router.get('/settings', async (req, res) => {
+  try {
+    await require('../lib/sheets').syncCatalogFromAppsScriptIfVercel();
+  } catch (e) {}
   const db = getDb();
   const rows = db.prepare('SELECT * FROM store_settings').all();
   const settings = {};
@@ -1277,17 +1280,18 @@ router.get('/settings', (req, res) => {
 });
 
 // Save Store Settings
-router.post('/settings', (req, res) => {
+router.post('/settings', async (req, res) => {
   const { store_name, address, phone, hours, instagram, delivery_fee, apps_script_url } = req.body;
   const db = getDb();
+  const sheets = require('../lib/sheets');
 
   const updateTx = db.transaction(() => {
     const upsert = db.prepare('INSERT OR REPLACE INTO store_settings (key, value) VALUES (?, ?)');
-    upsert.run('store_name', store_name);
-    upsert.run('address', address);
-    upsert.run('phone', phone);
-    upsert.run('hours', hours);
-    upsert.run('instagram', instagram);
+    upsert.run('store_name', (store_name || '').trim());
+    upsert.run('address', (address || '').trim());
+    upsert.run('phone', (phone || '').trim());
+    upsert.run('hours', (hours || '').trim());
+    upsert.run('instagram', (instagram || '').trim());
     if (apps_script_url !== undefined) {
       upsert.run('apps_script_url', apps_script_url.trim());
     }
@@ -1298,6 +1302,13 @@ router.post('/settings', (req, res) => {
   });
 
   updateTx();
+
+  try {
+    sheets.invalidateCatalogCache();
+    await sheets.pushCatalogToAppsScript();
+    if (!process.env.VERCEL) sheets.syncAllToSpreadsheet();
+  } catch (e) {}
+
   res.redirect('/admin/settings?msg=saved');
 });
 

@@ -70,6 +70,7 @@ async function runTests() {
   const origBundles = db.prepare('SELECT * FROM bundles').all();
   const origBundleItems = db.prepare('SELECT * FROM bundle_items').all();
   const origSlides = db.prepare('SELECT * FROM hero_slides').all();
+  const origSettings = db.prepare('SELECT * FROM store_settings').all();
 
   const server = await new Promise(resolve => {
     const s = app.listen(0, () => resolve(s));
@@ -90,6 +91,7 @@ async function runTests() {
   `).all();
   let sheetBundles = null;
   let sheetSlides = null;
+  let sheetSettings = null;
   let driveCounter = 1;
 
   sheets.setMockAppsScriptHandler(async (method, payload) => {
@@ -102,7 +104,9 @@ async function runTests() {
           bundlesSynced: sheetBundles !== null,
           bundles: sheetBundles || [],
           slidesSynced: sheetSlides !== null,
-          heroSlides: sheetSlides || []
+          heroSlides: sheetSlides || [],
+          settingsSynced: sheetSettings !== null,
+          settings: sheetSettings || {}
         };
       }
       return { success: true, data: sheetProducts };
@@ -155,6 +159,7 @@ async function runTests() {
           'Urutan': s.sort_order || 0,
           'Status': s.active === 1 ? 'Aktif' : 'Nonaktif'
         }));
+        sheetSettings = payload.settings || {};
         return { success: true, catalogSynced: true };
       }
       if (payload.action === 'syncProducts') {
@@ -189,6 +194,7 @@ async function runTests() {
       sheetProducts = sheetProducts.filter(r => !String(r.Kategori || '').startsWith('_SYS_'));
       sheetBundles = null;
       sheetSlides = null;
+      sheetSettings = null;
       sheets.invalidateCatalogCache();
       console.log(`\n--- Testing Mode: ${mode} ---`);
 
@@ -238,8 +244,24 @@ async function runTests() {
       });
       assert.strictEqual(addBundleRes.statusCode, 302);
 
+      // 3b. Admin saves Pick Up Point address in Settings
+      const settingsParams = new URLSearchParams({
+        store_name: 'NACHOAN',
+        address: 'Lobby Gedung FEB Telkom University',
+        phone: '+6281231777614',
+        hours: 'PO Batch 2',
+        instagram: '@nachoan_',
+        delivery_fee: '2000'
+      }).toString();
+      const saveSetRes = await request(port, 'POST', '/admin/settings', settingsParams, {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Cookie: cookie
+      });
+      assert.strictEqual(saveSetRes.statusCode, 302);
+
       // 4. SIMULATE FRESH COLD VERCEL CONTAINER B:
-      // Wipe local bundles & reset hero_slides back to old stale state + expire sync TTL!
+      // Wipe local bundles, reset hero_slides, clear store_settings.address + expire sync TTL!
+      db.prepare("INSERT OR REPLACE INTO store_settings (key, value) VALUES ('address', '')").run();
       db.prepare('DELETE FROM bundle_items').run();
       db.prepare('DELETE FROM bundles').run();
       db.prepare('DELETE FROM hero_slides').run();
@@ -294,6 +316,14 @@ async function runTests() {
       assert(cartJson.data.items[0].components.includes('2x Beefy Nacho'), 'Duplicate product_ids in bundle form must merge cleanly to 2x');
       console.log('✔ Cold container /bundle/:slug & /api/cart/validate verified!');
 
+      // 8. Customer opens /checkout on Cold Container E -> MUST display synced Pick Up Point address!
+      db.prepare("INSERT OR REPLACE INTO store_settings (key, value) VALUES ('address', '')").run();
+      sheets.invalidateCatalogCache();
+      const checkoutRes = await request(port, 'GET', '/checkout');
+      assert.strictEqual(checkoutRes.statusCode, 200);
+      assert(checkoutRes.body.includes('Lobby Gedung FEB Telkom University'), 'Checkout Pick Up Point card must display synced store_settings.address');
+      console.log('✔ Cold container /checkout immediately displayed synced Pick Up Point address!');
+
       // Reset local tables before next mode iteration
       db.prepare('DELETE FROM bundle_items').run();
       db.prepare('DELETE FROM bundles').run();
@@ -337,6 +367,10 @@ async function runTests() {
         INSERT INTO hero_slides (id, title, caption, image_url, link_url, sort_order, active, created_at, updated_at)
         VALUES (@id, @title, @caption, @image_url, @link_url, @sort_order, @active, @created_at, @updated_at)
       `).run(s);
+    }
+    db.prepare('DELETE FROM store_settings').run();
+    for (const st of origSettings) {
+      db.prepare('INSERT INTO store_settings (key, value) VALUES (?, ?)').run(st.key, st.value);
     }
     db.pragma('wal_checkpoint(TRUNCATE)');
   }

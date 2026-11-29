@@ -111,6 +111,11 @@
                 <span style="color: var(--text-muted); display: block; font-size: 12px;">Alamat Pengantaran</span>
                 <strong><%= order.address %></strong>
               </div>
+            <% } else if (typeof settings !== 'undefined' && settings.address && settings.address.trim()) { %>
+              <div style="grid-column: 1 / -1;">
+                <span style="color: var(--text-muted); display: block; font-size: 12px;">Lokasi Pick Up Point</span>
+                <strong><%= settings.address.trim() %></strong>
+              </div>
             <% } %>
             <% if (order.referral_code) { %>
               <div>

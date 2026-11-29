@@ -206,8 +206,20 @@ function doGet(e) {
     if (action === "getProducts") {
       const bSheet = ss.getSheetByName("Bundles");
       const hSheet = ss.getSheetByName("HeroSlides");
+      const sSheet = ss.getSheetByName("StoreSettings");
+      const dSheet = ss.getSheetByName("DeliveryZones");
       const bRows = bSheet ? sheetToObjects(bSheet) : [];
       const hasV2Bundles = bRows.length === 0 ? !!hSheet : ('ComponentsJSON' in (bRows[0] || {}));
+
+      const rawSet = sSheet ? sheetToObjects(sSheet) : [];
+      const settingsObj = {};
+      rawSet.forEach(r => {
+        const k = r.Parameter || r.Pengaturan || r.key;
+        if (k) settingsObj[k] = r.Nilai !== undefined ? r.Nilai : r.value;
+      });
+      const dzRows = dSheet ? sheetToObjects(dSheet) : [];
+      const deliveryFee = dzRows.length > 0 ? (dzRows[0]['Tarif Ongkir (Rp)'] ?? dzRows[0].fee) : undefined;
+
       return jsonResponse({
         success: true,
         catalogV2: true,
@@ -215,7 +227,10 @@ function doGet(e) {
         bundlesSynced: hasV2Bundles,
         bundles: bRows,
         slidesSynced: !!hSheet,
-        heroSlides: hSheet ? sheetToObjects(hSheet) : []
+        heroSlides: hSheet ? sheetToObjects(hSheet) : [],
+        settingsSynced: rawSet.length > 0,
+        settings: settingsObj,
+        deliveryFee: deliveryFee
       });
     }
 
@@ -456,6 +471,32 @@ function doPost(e) {
             s.active === 1 ? "Aktif" : "Nonaktif"
           ]);
         });
+
+        if (payload.settings && typeof payload.settings === "object") {
+          let sSheet = ss.getSheetByName("StoreSettings");
+          if (!sSheet) sSheet = ss.insertSheet("StoreSettings");
+          const existingSet = sheetToObjects(sSheet);
+          const mergedSet = {};
+          existingSet.forEach(r => {
+            const k = r.Parameter || r.Pengaturan || r.key;
+            if (k) mergedSet[k] = r.Nilai !== undefined ? r.Nilai : r.value;
+          });
+          ["store_name", "address", "phone", "hours", "instagram"].forEach(k => {
+            if (payload.settings[k] !== undefined) mergedSet[k] = payload.settings[k];
+          });
+          sSheet.clearContents();
+          sSheet.appendRow(["Parameter", "Nilai"]);
+          Object.keys(mergedSet).forEach(k => {
+            sSheet.appendRow([k, mergedSet[k]]);
+          });
+
+          if (payload.settings.delivery_fee !== undefined) {
+            const dSheet = ss.getSheetByName("DeliveryZones");
+            if (dSheet && dSheet.getLastRow() >= 2) {
+              dSheet.getRange(2, 3).setValue(payload.settings.delivery_fee);
+            }
+          }
+        }
 
         return jsonResponse({ success: true, catalogSynced: true, count: products.length, bundlesCount: bundles.length, slidesCount: slides.length });
       }

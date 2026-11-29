@@ -8,6 +8,15 @@ const { calculateCart } = require('../lib/cart');
 const { findOrderByToken, getTopSellingProduct } = require('../lib/orders');
 const { generateOrderNumber, generateToken, normalizePhone, now, formatDate, getStatusInfo } = require('../lib/helpers');
 
+function refreshSettingsLocals(db, res) {
+  try {
+    const rows = db.prepare('SELECT key, value FROM store_settings').all();
+    const s = {};
+    for (const row of rows) s[row.key] = row.value;
+    res.locals.settings = s;
+  } catch (_) {}
+}
+
 // Multer storage for payment proofs
 const paymentStorage = multer.diskStorage({
   destination: (req, file, cb) => {
@@ -52,6 +61,7 @@ router.get('/', async (req, res) => {
     salesMap = fetchedSales;
   } catch (e) {}
   const db = getDb();
+  refreshSettingsLocals(db, res);
   const top = getTopSellingProduct(salesMap);
   const bundles = db.prepare('SELECT * FROM bundles WHERE available = 1 AND archived = 0 ORDER BY id ASC').all();
   const promos = db.prepare('SELECT * FROM promotions WHERE active = 1 ORDER BY id ASC').all();
@@ -177,6 +187,7 @@ router.get('/checkout', async (req, res) => {
     await sheets.syncCatalogFromAppsScriptIfVercel();
   } catch (e) {}
   const db = getDb();
+  refreshSettingsLocals(db, res);
   const deliveryZones = db.prepare('SELECT * FROM delivery_zones WHERE active = 1 ORDER BY id ASC').all();
   const addons = db.prepare('SELECT * FROM products WHERE category_id = 5 AND available = 1 AND archived = 0 ORDER BY id ASC').all();
 
@@ -426,8 +437,12 @@ router.post('/checkout', async (req, res) => {
 
 // Order Tracking & Payment Page
 router.get('/order/:token', async (req, res) => {
+  try {
+    await require('../lib/sheets').syncCatalogFromAppsScriptIfVercel();
+  } catch (e) {}
   const { token } = req.params;
   const db = getDb();
+  refreshSettingsLocals(db, res);
 
   const order = await findOrderByToken(token, req, res);
   if (!order) {
