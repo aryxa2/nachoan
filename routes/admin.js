@@ -5,7 +5,7 @@ const fs = require('fs');
 const bcrypt = require('bcryptjs');
 const multer = require('multer');
 const getDb = require('../lib/db');
-const { now, formatDate, getStatusInfo } = require('../lib/helpers');
+const { now, formatDate, getStatusInfo, normalizeImageUrl } = require('../lib/helpers');
 const { deleteOrdersService } = require('../lib/orders');
 
 // Multer storage for admin product, QRIS, and carousel uploads
@@ -51,8 +51,8 @@ async function resolveUploadedImage(file, sheets, localUrlPrefix = '/uploads') {
     try {
       const buf = fs.readFileSync(file.path);
       const up = await sheets.uploadProductImageToDrive(buf, file.originalname || file.filename, file.mimetype);
-      if (up && up.thumbnailUrl) {
-        return up.thumbnailUrl;
+      if (up && (up.fileId || up.thumbnailUrl)) {
+        return up.fileId ? `/api/image/drive/${up.fileId}` : normalizeImageUrl(up.thumbnailUrl);
       }
       if (process.env.VERCEL) {
         try {
@@ -1373,7 +1373,7 @@ router.post('/carousel/add', uploadAdmin.single('slide_image'), async (req, res)
   if (req.file) {
     finalImage = (await resolveUploadedImage(req.file, sheets, '/uploads/carousel')) || '';
   } else if (image_url && image_url.trim()) {
-    finalImage = image_url.trim();
+    finalImage = normalizeImageUrl(image_url.trim());
   }
 
   if (!finalImage) {
@@ -1429,7 +1429,7 @@ router.post('/carousel/:id/edit', uploadAdmin.single('slide_image'), async (req,
     }
     finalImage = (await resolveUploadedImage(req.file, sheets, '/uploads/carousel')) || finalImage;
   } else if (image_url && image_url.trim()) {
-    finalImage = image_url.trim();
+    finalImage = normalizeImageUrl(image_url.trim());
   }
 
   const timestamp = now();

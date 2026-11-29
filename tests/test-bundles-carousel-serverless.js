@@ -256,7 +256,7 @@ async function runTests() {
       assert(homeRes.body.includes('Kemasan Easy to Carry'), 'Homepage must immediately reflect edited slide title');
       assert(homeRes.body.includes('Praktis dibawa ke kampus tanpa tumpah!'), 'Homepage must immediately reflect edited slide caption');
       assert(homeRes.body.includes('Choco nanan'), 'Homepage must immediately render newly added slide #4');
-      assert(homeRes.body.includes('https://drive.google.com/thumbnail?id=drive_img_'), 'Uploaded slide photo must use permanent Google Drive URL, not ephemeral /uploads/carousel/');
+      assert(homeRes.body.includes('/api/image/drive/drive_img_'), 'Uploaded slide photo must use same-origin Google Drive proxy URL');
       assert(!homeRes.body.includes('_SYS_'), 'System metadata rows must never leak into rendered products');
       console.log('✔ Cold container Homepage immediately rendered updated description + new slide #4 with Google Drive photo!');
 
@@ -269,7 +269,7 @@ async function runTests() {
       assert.strictEqual(menuRes.statusCode, 200);
       assert(menuRes.body.includes('bundling 1'), '/menu must immediately display newly added bundle without repeated refreshes');
       assert(!menuRes.body.includes('Paket Bundling Segera Hadir!'), '/menu must not show empty Coming Soon state when active bundle exists');
-      assert(menuRes.body.includes('https://drive.google.com/thumbnail?id=drive_img_'), 'Bundle card must render permanent Google Drive photo');
+      assert(menuRes.body.includes('/api/image/drive/drive_img_'), 'Bundle card must render same-origin Google Drive proxy photo');
       console.log('✔ Cold container /menu immediately rendered "bundling 1" with Google Drive photo!');
 
       // 7. Customer opens /bundle/bundling-1 and validates cart on Cold Container D
