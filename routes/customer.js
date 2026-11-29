@@ -118,9 +118,20 @@ router.get('/product/:slug', async (req, res) => {
 });
 
 // Bundle Detail
-router.get('/bundle/:slug', (req, res) => {
+router.get('/bundle/:slug', async (req, res) => {
+  const sheets = require('../lib/sheets');
+  try {
+    await sheets.syncCatalogFromAppsScriptIfVercel();
+  } catch (e) {}
   const db = getDb();
-  const bundle = db.prepare('SELECT * FROM bundles WHERE slug = ? AND archived = 0').get(req.params.slug);
+  let bundle = db.prepare('SELECT * FROM bundles WHERE slug = ? AND archived = 0').get(req.params.slug);
+
+  if (!bundle) {
+    try {
+      await sheets.syncCatalogFromAppsScriptIfVercel(true);
+      bundle = db.prepare('SELECT * FROM bundles WHERE slug = ? AND archived = 0').get(req.params.slug);
+    } catch (e) {}
+  }
 
   if (!bundle) {
     return res.status(404).render('error', { title: 'Paket Tidak Ditemukan', message: 'Paket bundling tidak ditemukan.' });

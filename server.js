@@ -34,6 +34,7 @@ app.use(cookieSession({
 
 // --- Global locals ---
 app.use((req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.locals.formatRupiah = formatRupiah;
   res.locals.admin = req.session.admin || null;
   res.locals.path = req.path;

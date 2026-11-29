@@ -204,7 +204,19 @@ function doGet(e) {
     }
 
     if (action === "getProducts") {
-      return jsonResponse({ success: true, data: sheetToObjects(ss.getSheetByName("Products")) });
+      const bSheet = ss.getSheetByName("Bundles");
+      const hSheet = ss.getSheetByName("HeroSlides");
+      const bRows = bSheet ? sheetToObjects(bSheet) : [];
+      const hasV2Bundles = bRows.length === 0 ? !!hSheet : ('ComponentsJSON' in (bRows[0] || {}));
+      return jsonResponse({
+        success: true,
+        catalogV2: true,
+        data: sheetToObjects(ss.getSheetByName("Products")),
+        bundlesSynced: hasV2Bundles,
+        bundles: bRows,
+        slidesSynced: !!hSheet,
+        heroSlides: hSheet ? sheetToObjects(hSheet) : []
+      });
     }
 
     if (action === "getBundles") {
@@ -381,8 +393,8 @@ function doPost(e) {
       });
     }
 
-    // 5. Sync Products Tab
-    if (action === "syncProducts") {
+    // 5. Sync Products Tab (and optional full Catalog: Bundles + HeroSlides)
+    if (action === "syncProducts" || action === "syncCatalog") {
       const pSheet = ss.getSheetByName("Products");
       if (!pSheet) {
         return jsonResponse({ success: false, message: "Sheet Products tidak ditemukan." }, 404);
@@ -400,10 +412,54 @@ function doPost(e) {
           p.description || "",
           p.image || "",
           p.slug || "",
-          p.category_id || 1,
+          p.category_id !== undefined ? p.category_id : 1,
           p.spicy_levels || ""
         ]);
       });
+
+      if (action === "syncCatalog") {
+        let bSheet = ss.getSheetByName("Bundles");
+        if (!bSheet) bSheet = ss.insertSheet("Bundles");
+        const bundles = payload.bundles || [];
+        bSheet.clearContents();
+        bSheet.appendRow(["ID", "Nama Paket", "Harga Paket (Rp)", "Harga Coret (Rp)", "Komposisi Menu", "Status Ketersediaan", "Deskripsi", "File Gambar", "Slug", "ComponentsJSON"]);
+        bundles.forEach(b => {
+          const items = Array.isArray(b.items) ? b.items : [];
+          const compStr = items.map(it => `${it.quantity}x ${it.name}`).join(" + ");
+          bSheet.appendRow([
+            b.id,
+            b.name,
+            b.price,
+            b.compare_price || "-",
+            compStr,
+            b.available === 1 ? "Tersedia" : "Nonaktif",
+            b.description || "",
+            b.image || "",
+            b.slug || "",
+            JSON.stringify(items)
+          ]);
+        });
+
+        let hSheet = ss.getSheetByName("HeroSlides");
+        if (!hSheet) hSheet = ss.insertSheet("HeroSlides");
+        const slides = payload.heroSlides || [];
+        hSheet.clearContents();
+        hSheet.appendRow(["ID", "Judul", "Caption", "URL Gambar", "Link URL", "Urutan", "Status"]);
+        slides.forEach(s => {
+          hSheet.appendRow([
+            s.id,
+            s.title || "",
+            s.caption || "",
+            s.image_url || "",
+            s.link_url || "",
+            s.sort_order || 0,
+            s.active === 1 ? "Aktif" : "Nonaktif"
+          ]);
+        });
+
+        return jsonResponse({ success: true, catalogSynced: true, count: products.length, bundlesCount: bundles.length, slidesCount: slides.length });
+      }
+
       return jsonResponse({ success: true, count: products.length });
     }
 

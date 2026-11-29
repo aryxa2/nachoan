@@ -41,6 +41,58 @@ const uploadAdmin = multer({
   limits: { fileSize: 5 * 1024 * 1024 }
 });
 
+/**
+ * Resolve an uploaded admin image to a permanent Google Drive thumbnail URL
+ * (with compact base64 fallback on Vercel if Drive fails, or local path in dev/test).
+ */
+async function resolveUploadedImage(file, sheets, localUrlPrefix = '/uploads') {
+  if (!file) return null;
+  if (process.env.VERCEL || sheets.getAppsScriptUrl()) {
+    try {
+      const buf = fs.readFileSync(file.path);
+      const up = await sheets.uploadProductImageToDrive(buf, file.originalname || file.filename, file.mimetype);
+      if (up && up.thumbnailUrl) {
+        return up.thumbnailUrl;
+      }
+      if (process.env.VERCEL) {
+        try {
+          const sharp = require('sharp');
+          const compressed = await sharp(buf).resize(720, 720, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 75 }).toBuffer();
+          if (compressed.length <= 45 * 1024) {
+            return `data:image/jpeg;base64,${compressed.toString('base64')}`;
+          }
+        } catch (_) {}
+        if (file.size <= 45 * 1024) {
+          return `data:${file.mimetype};base64,${buf.toString('base64')}`;
+        }
+      }
+    } catch (e) {
+      console.error('Admin image upload fallback:', e.message);
+    }
+  }
+  if (process.env.VERCEL) {
+    return `/uploads/${file.filename}`;
+  }
+  return `${localUrlPrefix}/${file.filename}`;
+}
+
+function parseBundleComponentsFromBody(body) {
+  const rawPids = body.product_ids !== undefined ? body.product_ids : body['product_ids[]'];
+  const rawQtys = body.quantities !== undefined ? body.quantities : body['quantities[]'];
+  const pidList = Array.isArray(rawPids) ? rawPids : (rawPids ? [rawPids] : []);
+  const qtyList = Array.isArray(rawQtys) ? rawQtys : (rawQtys ? [rawQtys] : []);
+
+  const merged = new Map();
+  for (let i = 0; i < pidList.length; i++) {
+    const pid = parseInt(pidList[i], 10);
+    const qty = Math.max(1, parseInt(qtyList[i], 10) || 1);
+    if (!Number.isNaN(pid) && pid > 0) {
+      merged.set(pid, (merged.get(pid) || 0) + qty);
+    }
+  }
+  return Array.from(merged.entries()).map(([product_id, quantity]) => ({ product_id, quantity }));
+}
+
 // Middleware: Require Admin Authentication
 function requireAuth(req, res, next) {
   if (req.session && req.session.admin) {
@@ -832,27 +884,12 @@ router.post('/products/new', uploadAdmin.single('image_file'), async (req, res) 
   const { name, category_id, description, price, spicy_levels, image_url } = req.body;
   const db = getDb();
   const sheets = require('../lib/sheets');
+  try { await sheets.syncCatalogFromAppsScriptIfVercel(true); } catch (e) {}
   const currentTime = now();
 
   let imagePath = image_url || '/images/products/beefy-nacho.jpg';
   if (req.file) {
-    if (process.env.VERCEL) {
-      try {
-        const buf = fs.readFileSync(req.file.path);
-        const up = await sheets.uploadProductImageToDrive(buf, req.file.originalname || req.file.filename, req.file.mimetype);
-        if (up && up.thumbnailUrl) {
-          imagePath = up.thumbnailUrl;
-        } else if (req.file.size <= 35 * 1024) {
-          imagePath = `data:${req.file.mimetype};base64,${buf.toString('base64')}`;
-        } else {
-          imagePath = `/uploads/${req.file.filename}`;
-        }
-      } catch (e) {
-        imagePath = `/uploads/${req.file.filename}`;
-      }
-    } else {
-      imagePath = `/uploads/${req.file.filename}`;
-    }
+    imagePath = (await resolveUploadedImage(req.file, sheets, '/uploads')) || imagePath;
   }
 
   const baseSlug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'menu';
@@ -875,7 +912,7 @@ router.post('/products/new', uploadAdmin.single('image_file'), async (req, res) 
 
   try {
     sheets.invalidateCatalogCache();
-    await sheets.pushProductsToAppsScript();
+    await sheets.pushCatalogToAppsScript();
     if (!process.env.VERCEL) sheets.syncAllToSpreadsheet();
   } catch (e) {}
 
@@ -889,32 +926,15 @@ router.post('/products/:id/edit', uploadAdmin.single('image_file'), async (req, 
   const { name, category_id, description, price, spicy_levels, available, current_image } = req.body;
   const db = getDb();
   const sheets = require('../lib/sheets');
+  try { await sheets.syncCatalogFromAppsScriptIfVercel(true); } catch (e) {}
   const currentTime = now();
 
   const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
   if (!existing) return res.status(404).send('Produk tidak ditemukan');
 
-  let imagePath = existing.image;
+  let imagePath = current_image || existing.image;
   if (req.file) {
-    if (process.env.VERCEL) {
-      try {
-        const buf = fs.readFileSync(req.file.path);
-        const up = await sheets.uploadProductImageToDrive(buf, req.file.originalname || req.file.filename, req.file.mimetype);
-        if (up && up.thumbnailUrl) {
-          imagePath = up.thumbnailUrl;
-        } else if (req.file.size <= 35 * 1024) {
-          imagePath = `data:${req.file.mimetype};base64,${buf.toString('base64')}`;
-        } else {
-          imagePath = `/uploads/${req.file.filename}`;
-        }
-      } catch (e) {
-        imagePath = `/uploads/${req.file.filename}`;
-      }
-    } else {
-      imagePath = `/uploads/${req.file.filename}`;
-    }
-  } else if (current_image) {
-    imagePath = current_image;
+    imagePath = (await resolveUploadedImage(req.file, sheets, '/uploads')) || imagePath;
   }
 
   let parsedSpicy = null;
@@ -940,7 +960,7 @@ router.post('/products/:id/edit', uploadAdmin.single('image_file'), async (req, 
 
   try {
     sheets.invalidateCatalogCache();
-    await sheets.pushProductsToAppsScript();
+    await sheets.pushCatalogToAppsScript();
     if (!process.env.VERCEL) sheets.syncAllToSpreadsheet();
   } catch (e) {}
 
@@ -951,15 +971,16 @@ router.post('/products/:id/edit', uploadAdmin.single('image_file'), async (req, 
 // Toggle Product Availability
 router.post('/products/:id/toggle', async (req, res) => {
   const db = getDb();
+  const sheets = require('../lib/sheets');
+  try { await sheets.syncCatalogFromAppsScriptIfVercel(true); } catch (e) {}
   const prod = db.prepare('SELECT available FROM products WHERE id = ?').get(req.params.id);
   if (prod) {
     const nextVal = prod.available ? 0 : 1;
     db.prepare('UPDATE products SET available = ?, updated_at = ? WHERE id = ?')
       .run(nextVal, now(), req.params.id);
     try {
-      const sheets = require('../lib/sheets');
       sheets.invalidateCatalogCache();
-      await sheets.pushProductsToAppsScript();
+      await sheets.pushCatalogToAppsScript();
     } catch (e) {}
   }
   const returnFilter = req.body.return_filter && ['addon', 'main'].includes(req.body.return_filter) ? `?filter=${req.body.return_filter}` : '';
@@ -969,19 +990,23 @@ router.post('/products/:id/toggle', async (req, res) => {
 // Delete (Archive) Product
 router.post('/products/:id/delete', async (req, res) => {
   const db = getDb();
+  const sheets = require('../lib/sheets');
+  try { await sheets.syncCatalogFromAppsScriptIfVercel(true); } catch (e) {}
   db.prepare('UPDATE products SET archived = 1, updated_at = ? WHERE id = ?')
     .run(now(), req.params.id);
   try {
-    const sheets = require('../lib/sheets');
     sheets.invalidateCatalogCache();
-    await sheets.pushProductsToAppsScript();
+    await sheets.pushCatalogToAppsScript();
   } catch (e) {}
   const redirectFilter = req.body.return_filter === 'addon' ? 'filter=addon&' : (req.body.return_filter === 'main' ? 'filter=main&' : '');
   res.redirect(`/admin/products?${redirectFilter}msg=deleted`);
 });
 
 // Bundles Management
-router.get('/bundles', (req, res) => {
+router.get('/bundles', async (req, res) => {
+  try {
+    await require('../lib/sheets').syncCatalogFromAppsScriptIfVercel();
+  } catch (e) {}
   const db = getDb();
   const bundles = db.prepare('SELECT * FROM bundles WHERE archived = 0 ORDER BY id ASC').all();
   const products = db.prepare('SELECT * FROM products WHERE archived = 0 ORDER BY name ASC').all();
@@ -989,7 +1014,7 @@ router.get('/bundles', (req, res) => {
   // Attach components to each bundle
   for (const b of bundles) {
     b.items = db.prepare(`
-      SELECT bi.quantity, p.name, p.price 
+      SELECT bi.product_id, bi.quantity, p.name, p.price 
       FROM bundle_items bi
       JOIN products p ON bi.product_id = p.id
       WHERE bi.bundle_id = ?
@@ -1004,61 +1029,60 @@ router.get('/bundles', (req, res) => {
 });
 
 // Create Bundle
-router.post('/bundles/new', uploadAdmin.single('bundle_image'), (req, res) => {
-  const { name, description, price, compare_price, product_ids, quantities } = req.body;
+router.post('/bundles/new', uploadAdmin.single('bundle_image'), async (req, res) => {
+  const { name, description, price, compare_price } = req.body;
   const db = getDb();
+  const sheets = require('../lib/sheets');
+  try { await sheets.syncCatalogFromAppsScriptIfVercel(true); } catch (e) {}
   const currentTime = now();
 
   let imagePath = '/images/bundles/movie-night-combo.jpg';
   if (req.file) {
-    imagePath = `/uploads/${req.file.filename}`;
+    imagePath = (await resolveUploadedImage(req.file, sheets, '/uploads')) || imagePath;
   }
 
-  const baseSlug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'bundle';
+  const baseSlug = (name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'bundle';
   let slug = baseSlug;
   let suffix = 2;
   while (db.prepare('SELECT id FROM bundles WHERE slug = ?').get(slug)) {
     slug = `${baseSlug}-${suffix++}`;
   }
 
+  const components = parseBundleComponentsFromBody(req.body);
+
   const createTx = db.transaction(() => {
     const result = db.prepare(`
       INSERT INTO bundles (
         name, slug, description, price, compare_price, image, available, archived, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
-    `).run(name, slug, description, parseInt(price, 10), compare_price ? parseInt(compare_price, 10) : null, imagePath, currentTime, currentTime);
+    `).run(name.trim(), slug, description || '', parseInt(price, 10) || 0, compare_price ? parseInt(compare_price, 10) : null, imagePath, currentTime, currentTime);
 
     const bundleId = result.lastInsertRowid;
-
-    if (Array.isArray(product_ids)) {
-      for (let i = 0; i < product_ids.length; i++) {
-        const pid = parseInt(product_ids[i], 10);
-        const qty = parseInt(quantities[i], 10) || 1;
-        if (pid) {
-          db.prepare('INSERT INTO bundle_items (bundle_id, product_id, quantity) VALUES (?, ?, ?)').run(bundleId, pid, qty);
-        }
+    for (const comp of components) {
+      if (db.prepare('SELECT 1 FROM products WHERE id = ?').get(comp.product_id)) {
+        db.prepare('INSERT INTO bundle_items (bundle_id, product_id, quantity) VALUES (?, ?, ?)').run(bundleId, comp.product_id, comp.quantity);
       }
-    } else if (product_ids) {
-      db.prepare('INSERT INTO bundle_items (bundle_id, product_id, quantity) VALUES (?, ?, ?)')
-        .run(bundleId, parseInt(product_ids, 10), parseInt(quantities, 10) || 1);
     }
   });
 
   createTx();
 
   try {
-    const { syncAllToSpreadsheet } = require('../lib/sheets');
-    syncAllToSpreadsheet();
+    sheets.invalidateCatalogCache();
+    await sheets.pushCatalogToAppsScript();
+    if (!process.env.VERCEL) sheets.syncAllToSpreadsheet();
   } catch (e) {}
 
   res.redirect('/admin/bundles?msg=created');
 });
 
 // Edit Bundle
-router.post('/bundles/:id/edit', uploadAdmin.single('bundle_image'), (req, res) => {
+router.post('/bundles/:id/edit', uploadAdmin.single('bundle_image'), async (req, res) => {
   const { id } = req.params;
-  const { name, description, price, compare_price, available, product_ids, quantities } = req.body;
+  const { name, description, price, compare_price, available } = req.body;
   const db = getDb();
+  const sheets = require('../lib/sheets');
+  try { await sheets.syncCatalogFromAppsScriptIfVercel(true); } catch (e) {}
   const currentTime = now();
 
   const existing = db.prepare('SELECT * FROM bundles WHERE id = ?').get(id);
@@ -1066,8 +1090,10 @@ router.post('/bundles/:id/edit', uploadAdmin.single('bundle_image'), (req, res) 
 
   let imagePath = existing.image;
   if (req.file) {
-    imagePath = `/uploads/${req.file.filename}`;
+    imagePath = (await resolveUploadedImage(req.file, sheets, '/uploads')) || imagePath;
   }
+
+  const components = parseBundleComponentsFromBody(req.body);
 
   const editTx = db.transaction(() => {
     db.prepare(`
@@ -1075,9 +1101,9 @@ router.post('/bundles/:id/edit', uploadAdmin.single('bundle_image'), (req, res) 
       SET name = ?, description = ?, price = ?, compare_price = ?, image = ?, available = ?, updated_at = ?
       WHERE id = ?
     `).run(
-      name,
-      description,
-      parseInt(price, 10),
+      name.trim(),
+      description || '',
+      parseInt(price, 10) || 0,
       compare_price ? parseInt(compare_price, 10) : null,
       imagePath,
       available !== undefined ? parseInt(available, 10) : existing.available,
@@ -1085,51 +1111,54 @@ router.post('/bundles/:id/edit', uploadAdmin.single('bundle_image'), (req, res) 
       id
     );
 
-    // Re-insert bundle items
     db.prepare('DELETE FROM bundle_items WHERE bundle_id = ?').run(id);
-    if (Array.isArray(product_ids)) {
-      for (let i = 0; i < product_ids.length; i++) {
-        const pid = parseInt(product_ids[i], 10);
-        const qty = parseInt(quantities[i], 10) || 1;
-        if (pid) {
-          db.prepare('INSERT INTO bundle_items (bundle_id, product_id, quantity) VALUES (?, ?, ?)').run(id, pid, qty);
-        }
+    for (const comp of components) {
+      if (db.prepare('SELECT 1 FROM products WHERE id = ?').get(comp.product_id)) {
+        db.prepare('INSERT INTO bundle_items (bundle_id, product_id, quantity) VALUES (?, ?, ?)').run(id, comp.product_id, comp.quantity);
       }
-    } else if (product_ids) {
-      db.prepare('INSERT INTO bundle_items (bundle_id, product_id, quantity) VALUES (?, ?, ?)')
-        .run(id, parseInt(product_ids, 10), parseInt(quantities, 10) || 1);
     }
   });
 
   editTx();
 
   try {
-    const { syncAllToSpreadsheet } = require('../lib/sheets');
-    syncAllToSpreadsheet();
+    sheets.invalidateCatalogCache();
+    await sheets.pushCatalogToAppsScript();
+    if (!process.env.VERCEL) sheets.syncAllToSpreadsheet();
   } catch (e) {}
 
   res.redirect('/admin/bundles?msg=updated');
 });
 
 // Toggle Bundle Availability
-router.post('/bundles/:id/toggle', (req, res) => {
+router.post('/bundles/:id/toggle', async (req, res) => {
   const db = getDb();
+  const sheets = require('../lib/sheets');
+  try { await sheets.syncCatalogFromAppsScriptIfVercel(true); } catch (e) {}
   const bundle = db.prepare('SELECT available FROM bundles WHERE id = ?').get(req.params.id);
   if (bundle) {
     db.prepare('UPDATE bundles SET available = ?, updated_at = ? WHERE id = ?')
       .run(bundle.available ? 0 : 1, now(), req.params.id);
+    try {
+      sheets.invalidateCatalogCache();
+      await sheets.pushCatalogToAppsScript();
+      if (!process.env.VERCEL) sheets.syncAllToSpreadsheet();
+    } catch (e) {}
   }
   res.redirect('/admin/bundles');
 });
 
 // Delete Bundle (Archive)
-router.post('/bundles/:id/delete', (req, res) => {
+router.post('/bundles/:id/delete', async (req, res) => {
   const db = getDb();
+  const sheets = require('../lib/sheets');
+  try { await sheets.syncCatalogFromAppsScriptIfVercel(true); } catch (e) {}
   db.prepare('UPDATE bundles SET archived = 1, available = 0, updated_at = ? WHERE id = ?')
     .run(now(), req.params.id);
   try {
-    const { syncAllToSpreadsheet } = require('../lib/sheets');
-    syncAllToSpreadsheet();
+    sheets.invalidateCatalogCache();
+    await sheets.pushCatalogToAppsScript();
+    if (!process.env.VERCEL) sheets.syncAllToSpreadsheet();
   } catch (e) {}
   res.redirect('/admin/bundles?msg=deleted');
 });
@@ -1284,14 +1313,15 @@ router.post('/settings/sync-sheets', (req, res) => {
 });
 
 // Upload New QRIS
-router.post('/settings/qris', uploadAdmin.single('qris_file'), (req, res) => {
+router.post('/settings/qris', uploadAdmin.single('qris_file'), async (req, res) => {
   if (!req.file) {
     return res.redirect('/admin/settings?error=Pilih+file+gambar+QRIS+terlebih+dahulu.');
   }
 
   const db = getDb();
+  const sheets = require('../lib/sheets');
   const currentTime = now();
-  const relativePath = `/images/${req.file.filename}`;
+  const relativePath = (await resolveUploadedImage(req.file, sheets, '/images')) || `/images/${req.file.filename}`;
 
   const qrisTx = db.transaction(() => {
     // 1. Deactivate all existing QRIS
@@ -1314,7 +1344,10 @@ router.post('/settings/qris', uploadAdmin.single('qris_file'), (req, res) => {
 
 // --- Hero Carousel Management ---
 // List all slides
-router.get('/carousel', (req, res) => {
+router.get('/carousel', async (req, res) => {
+  try {
+    await require('../lib/sheets').syncCatalogFromAppsScriptIfVercel();
+  } catch (e) {}
   const db = getDb();
   const slides = db.prepare('SELECT * FROM hero_slides ORDER BY sort_order ASC, id ASC').all();
   const activeCount = slides.filter(s => s.active === 1).length;
@@ -1330,13 +1363,15 @@ router.get('/carousel', (req, res) => {
 });
 
 // Add new slide
-router.post('/carousel/add', uploadAdmin.single('slide_image'), (req, res) => {
+router.post('/carousel/add', uploadAdmin.single('slide_image'), async (req, res) => {
   const db = getDb();
+  const sheets = require('../lib/sheets');
+  try { await sheets.syncCatalogFromAppsScriptIfVercel(true); } catch (e) {}
   const { title, caption, link_url, sort_order, active, image_url } = req.body;
 
   let finalImage = '';
   if (req.file) {
-    finalImage = `/uploads/carousel/${req.file.filename}`;
+    finalImage = (await resolveUploadedImage(req.file, sheets, '/uploads/carousel')) || '';
   } else if (image_url && image_url.trim()) {
     finalImage = image_url.trim();
   }
@@ -1363,12 +1398,19 @@ router.post('/carousel/add', uploadAdmin.single('slide_image'), (req, res) => {
     timestamp
   );
 
+  try {
+    sheets.invalidateCatalogCache();
+    await sheets.pushCatalogToAppsScript();
+  } catch (e) {}
+
   res.redirect('/admin/carousel?msg=added');
 });
 
 // Edit slide
-router.post('/carousel/:id/edit', uploadAdmin.single('slide_image'), (req, res) => {
+router.post('/carousel/:id/edit', uploadAdmin.single('slide_image'), async (req, res) => {
   const db = getDb();
+  const sheets = require('../lib/sheets');
+  try { await sheets.syncCatalogFromAppsScriptIfVercel(true); } catch (e) {}
   const { id } = req.params;
   const { title, caption, link_url, sort_order, active, image_url } = req.body;
 
@@ -1379,14 +1421,13 @@ router.post('/carousel/:id/edit', uploadAdmin.single('slide_image'), (req, res) 
 
   let finalImage = existing.image_url;
   if (req.file) {
-    // If there was an old uploaded file in /uploads/carousel/, remove it safely
-    if (existing.image_url && existing.image_url.startsWith('/uploads/carousel/')) {
+    if (!process.env.VERCEL && existing.image_url && existing.image_url.startsWith('/uploads/carousel/')) {
       const oldPath = path.join(__dirname, '..', 'public', existing.image_url);
       if (fs.existsSync(oldPath)) {
         try { fs.unlinkSync(oldPath); } catch (e) { console.error('Failed to unlink old slide:', e); }
       }
     }
-    finalImage = `/uploads/carousel/${req.file.filename}`;
+    finalImage = (await resolveUploadedImage(req.file, sheets, '/uploads/carousel')) || finalImage;
   } else if (image_url && image_url.trim()) {
     finalImage = image_url.trim();
   }
@@ -1410,12 +1451,19 @@ router.post('/carousel/:id/edit', uploadAdmin.single('slide_image'), (req, res) 
     id
   );
 
+  try {
+    sheets.invalidateCatalogCache();
+    await sheets.pushCatalogToAppsScript();
+  } catch (e) {}
+
   res.redirect('/admin/carousel?msg=updated');
 });
 
 // Toggle slide active status
-router.post('/carousel/:id/toggle', (req, res) => {
+router.post('/carousel/:id/toggle', async (req, res) => {
   const db = getDb();
+  const sheets = require('../lib/sheets');
+  try { await sheets.syncCatalogFromAppsScriptIfVercel(true); } catch (e) {}
   const { id } = req.params;
 
   const existing = db.prepare('SELECT * FROM hero_slides WHERE id = ?').get(id);
@@ -1427,23 +1475,34 @@ router.post('/carousel/:id/toggle', (req, res) => {
   db.prepare('UPDATE hero_slides SET active = ?, updated_at = ? WHERE id = ?')
     .run(newStatus, now(), id);
 
+  try {
+    sheets.invalidateCatalogCache();
+    await sheets.pushCatalogToAppsScript();
+  } catch (e) {}
+
   res.redirect('/admin/carousel?msg=toggled');
 });
 
 // Delete slide
-router.post('/carousel/:id/delete', (req, res) => {
+router.post('/carousel/:id/delete', async (req, res) => {
   const db = getDb();
+  const sheets = require('../lib/sheets');
+  try { await sheets.syncCatalogFromAppsScriptIfVercel(true); } catch (e) {}
   const { id } = req.params;
 
   const existing = db.prepare('SELECT * FROM hero_slides WHERE id = ?').get(id);
   if (existing) {
-    if (existing.image_url && existing.image_url.startsWith('/uploads/carousel/')) {
+    if (!process.env.VERCEL && existing.image_url && existing.image_url.startsWith('/uploads/carousel/')) {
       const filePath = path.join(__dirname, '..', 'public', existing.image_url);
       if (fs.existsSync(filePath)) {
         try { fs.unlinkSync(filePath); } catch (e) { console.error('Failed to unlink slide:', e); }
       }
     }
     db.prepare('DELETE FROM hero_slides WHERE id = ?').run(id);
+    try {
+      sheets.invalidateCatalogCache();
+      await sheets.pushCatalogToAppsScript();
+    } catch (e) {}
   }
 
   res.redirect('/admin/carousel?msg=deleted');
