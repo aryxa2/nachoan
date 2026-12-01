@@ -452,7 +452,9 @@ router.get('/order/:token', async (req, res) => {
     });
   }
 
-  const items = db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC').all(order.id);
+  const { hydrateOrderItemPrices } = require('../lib/orders');
+  const rawItems = db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC').all(order.id);
+  const items = hydrateOrderItemPrices(db, order, rawItems);
   const submissions = db.prepare('SELECT * FROM payment_submissions WHERE order_id = ? ORDER BY version DESC').all(order.id);
   const history = db.prepare('SELECT * FROM order_status_history WHERE order_id = ? ORDER BY id ASC').all(order.id);
 

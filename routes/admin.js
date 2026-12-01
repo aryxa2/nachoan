@@ -161,11 +161,12 @@ router.get('/', async (req, res) => {
   } catch (e) {}
   const db = getDb();
 
-  // 1. Verified Revenue = sum of PAID orders ONLY
+  // 1. Verified Revenue = sum of PAID orders ONLY (excluding deleted/cancelled/rejected)
   const revRow = db.prepare(`
     SELECT COALESCE(SUM(total), 0) as verified_revenue 
     FROM orders 
-    WHERE payment_status = 'PAID'
+    WHERE UPPER(payment_status) = 'PAID'
+      AND UPPER(COALESCE(order_status, '')) NOT IN ('DELETED', 'DELETE', 'HAPUS', 'CANCELLED', 'REJECTED')
   `).get();
   const verifiedRevenue = revRow ? revRow.verified_revenue : 0;
 
@@ -173,12 +174,18 @@ router.get('/', async (req, res) => {
   const pendingRow = db.prepare(`
     SELECT COUNT(*) as count 
     FROM orders 
-    WHERE order_status = 'WAITING_CONFIRMATION'
+    WHERE UPPER(order_status) = 'WAITING_CONFIRMATION'
+      AND UPPER(COALESCE(payment_status, '')) NOT IN ('DELETED', 'DELETE', 'HAPUS', 'REJECTED')
   `).get();
   const pendingVerification = pendingRow ? pendingRow.count : 0;
 
-  // 3. Total orders count
-  const totalOrdersRow = db.prepare('SELECT COUNT(*) as count FROM orders').get();
+  // 3. Total active orders count
+  const totalOrdersRow = db.prepare(`
+    SELECT COUNT(*) as count 
+    FROM orders
+    WHERE UPPER(COALESCE(order_status, '')) NOT IN ('DELETED', 'DELETE', 'HAPUS')
+      AND UPPER(COALESCE(payment_status, '')) NOT IN ('DELETED', 'DELETE', 'HAPUS')
+  `).get();
   const totalOrders = totalOrdersRow ? totalOrdersRow.count : 0;
 
   // 4. Active products count
@@ -186,9 +193,11 @@ router.get('/', async (req, res) => {
   const activeBundlesRow = db.prepare('SELECT COUNT(*) as count FROM bundles WHERE available = 1 AND archived = 0').get();
   const activeMenuItems = (activeProdsRow ? activeProdsRow.count : 0) + (activeBundlesRow ? activeBundlesRow.count : 0);
 
-  // 5. Recent 10 orders
+  // 5. Recent 10 active orders
   const recentOrders = db.prepare(`
     SELECT * FROM orders 
+    WHERE UPPER(COALESCE(order_status, '')) NOT IN ('DELETED', 'DELETE', 'HAPUS')
+      AND UPPER(COALESCE(payment_status, '')) NOT IN ('DELETED', 'DELETE', 'HAPUS')
     ORDER BY id DESC LIMIT 10
   `).all();
 
@@ -216,16 +225,16 @@ router.get('/orders', async (req, res) => {
   const db = getDb();
   const { status, search } = req.query;
 
-  let query = "SELECT * FROM orders WHERE order_status != 'DELETED'";
+  let query = "SELECT * FROM orders WHERE UPPER(COALESCE(order_status, '')) NOT IN ('DELETED', 'DELETE', 'HAPUS') AND UPPER(COALESCE(payment_status, '')) NOT IN ('DELETED', 'DELETE', 'HAPUS')";
   const params = [];
 
   if (status && status !== 'all') {
     if (status === 'PAID') {
-      query += " AND payment_status = 'PAID'";
+      query += " AND UPPER(payment_status) = 'PAID'";
     } else if (status === 'UNPAID') {
-      query += " AND payment_status = 'UNPAID'";
+      query += " AND UPPER(payment_status) = 'UNPAID'";
     } else {
-      query += ' AND order_status = ?';
+      query += ' AND UPPER(order_status) = UPPER(?)';
       params.push(status);
     }
   }
@@ -241,12 +250,13 @@ router.get('/orders', async (req, res) => {
   const orders = db.prepare(query).all(...params);
 
   // Status counts for filters
+  const activeWhere = "UPPER(COALESCE(order_status, '')) NOT IN ('DELETED', 'DELETE', 'HAPUS') AND UPPER(COALESCE(payment_status, '')) NOT IN ('DELETED', 'DELETE', 'HAPUS')";
   const counts = {
-    all: db.prepare("SELECT COUNT(*) as count FROM orders WHERE order_status != 'DELETED'").get().count,
-    waiting: db.prepare("SELECT COUNT(*) as count FROM orders WHERE order_status = 'WAITING_CONFIRMATION'").get().count,
-    paid: db.prepare("SELECT COUNT(*) as count FROM orders WHERE payment_status = 'PAID' AND order_status != 'DELETED'").get().count,
-    unpaid: db.prepare("SELECT COUNT(*) as count FROM orders WHERE payment_status = 'UNPAID' AND order_status != 'DELETED'").get().count,
-    cancelled: db.prepare("SELECT COUNT(*) as count FROM orders WHERE order_status = 'CANCELLED'").get().count,
+    all: db.prepare(`SELECT COUNT(*) as count FROM orders WHERE ${activeWhere}`).get().count,
+    waiting: db.prepare(`SELECT COUNT(*) as count FROM orders WHERE UPPER(order_status) = 'WAITING_CONFIRMATION' AND ${activeWhere}`).get().count,
+    paid: db.prepare(`SELECT COUNT(*) as count FROM orders WHERE UPPER(payment_status) = 'PAID' AND ${activeWhere}`).get().count,
+    unpaid: db.prepare(`SELECT COUNT(*) as count FROM orders WHERE UPPER(payment_status) = 'UNPAID' AND ${activeWhere}`).get().count,
+    cancelled: db.prepare(`SELECT COUNT(*) as count FROM orders WHERE UPPER(order_status) = 'CANCELLED' AND ${activeWhere}`).get().count,
   };
 
   // Active products for manual order modal
@@ -276,7 +286,9 @@ router.get('/orders/:id', async (req, res) => {
     return res.status(404).render('error', { title: 'Pesanan Tidak Ditemukan', message: 'Pesanan tidak ditemukan.' });
   }
 
-  const items = db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC').all(order.id);
+  const { hydrateOrderItemPrices } = require('../lib/orders');
+  const rawItems = db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC').all(order.id);
+  const items = hydrateOrderItemPrices(db, order, rawItems);
   const submissions = db.prepare('SELECT * FROM payment_submissions WHERE order_id = ? ORDER BY version DESC').all(order.id);
   const history = db.prepare('SELECT * FROM order_status_history WHERE order_id = ? ORDER BY id ASC').all(order.id);
 
